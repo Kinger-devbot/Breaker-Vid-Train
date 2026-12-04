@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import { watchStatus, csvCell } from "@/lib/training-summary";
 import { lessons } from "@/lib/lessons";
 
 type Row = {id: string; name: string; updated: number; progress: number[]};
@@ -14,6 +15,8 @@ async function readProgress() {
 }
 
 export default function Dashboard() {
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState("all");
   const [code, setCode] = useState("");
   const [rows, setRows] = useState<Row[] | null>(null);
   const [status, setStatus] = useState("");
@@ -85,8 +88,18 @@ export default function Dashboard() {
     finally { setPending(false); }
   }
 
+  const complete = (row: Row) => watchStatus(row.progress, lessons.length) === "Watched";
+  const state = (row: Row) => watchStatus(row.progress, lessons.length);
+  const visible = (rows || []).filter(r => r.name.toLowerCase().includes(query.toLowerCase()) && (filter === "all" || state(r) === filter));
+  function exportCSV() {
+    if (!rows) return;
+    const cell = csvCell;
+    const lines = [["Name", "Status", ...lessons.map(l => l.platform + " watched %"), "Last activity"], ...visible.map(r => [r.name, state(r), ...r.progress, new Date(r.updated).toISOString()])];
+    const url = URL.createObjectURL(new Blob([lines.map(r => r.map(cell).join(",")).join("\r\n")], {type: "text/csv;charset=utf-8"}));
+    const a = document.createElement("a");a.href = url;a.download = "wheelhouse-training-progress.csv";a.click();URL.revokeObjectURL(url);
+  }
   return <main>
-    <header className="brand"><span className="mark">WH</span><span>Wheelhouse Cards <small>Staff training</small></span></header>
+    <header className="brand"><span className="mark">WH</span><span>Wheelhouse Cards <small>Staff training</small></span><a className="management-link" href="/">Back to training</a></header>
     <section className="intro"><p className="eyebrow">MANAGEMENT</p><h1>Watch progress</h1><p>See how much of each LivePro lesson your team has played.</p></section>
     {ready && !rows && <form className="panel entry" onSubmit={login}>
       <label htmlFor="code">Management password</label>
@@ -99,12 +112,14 @@ export default function Dashboard() {
         <button className="primary" disabled={pending} onClick={refresh}>Refresh progress</button>
         <button className="plain" disabled={pending} onClick={logout}>Sign out</button>
       </div>
+      <section className="panel"><div className="training-stats"><p><strong>{rows.length}</strong> Registered viewers</p><p><strong>{rows.filter(complete).length}</strong> Watched all lessons</p><p><strong>{rows.filter(r => !complete(r) && r.progress.some(p => p > 0)).length}</strong> In progress</p></div><p className="muted">Watch percentages count unique footage, not repeat views. They do not prove attention or quiz completion. Only registered viewers appear here.</p><div className="manager-filters"><label>Find a breaker<input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search names" /></label><label>Watch status<select value={filter} onChange={e => setFilter(e.target.value)}><option value="all">All viewers</option><option>Not started</option><option>In progress</option><option>Watched</option></select></label><button className="primary" onClick={exportCSV}>Export filtered CSV</button></div></section>
       <section className="panel results" aria-label="Staff progress">
-        {rows.length ? <table><thead><tr><th>Name</th>{lessons.map(lesson => <th key={lesson.id}>{lesson.platform}</th>)}<th>Last activity</th><th>Remove</th></tr></thead>
-          <tbody>{rows.map(row => <tr key={row.id}><th scope="row">{row.name}</th>{row.progress.map((p, i) =>
-            <td className={p === 100 ? "complete" : ""} key={i}>{p === 100 ? "Complete" : p + "%"}</td>)}
-            <td>{new Date(row.updated).toLocaleString()}</td><td><button type="button" className="remove-viewer" disabled={pending} aria-label={"Delete " + row.name} onClick={() => void removeViewer(row)}>×</button></td></tr>)}</tbody></table> : <p>No one has started training yet.</p>}
+        {visible.length ? <table><thead><tr><th>Name</th><th>Status</th>{lessons.map(lesson => <th key={lesson.id}>{lesson.platform}</th>)}<th>Last activity</th><th>Remove</th></tr></thead>
+          <tbody>{visible.map(row => <tr key={row.id}><th scope="row">{row.name}</th><td>{state(row)}</td>{row.progress.map((p, i) =>
+            <td className={p === 100 ? "complete" : ""} key={i}>{p === 100 ? "Watched" : p + "%"}</td>)}
+            <td>{new Date(row.updated).toLocaleString()}</td><td><button type="button" className="remove-viewer" disabled={pending} aria-label={"Delete " + row.name} onClick={() => void removeViewer(row)}>×</button></td></tr>)}</tbody></table> : <p>{rows.length ? "No viewers match these filters." : "No one has started training yet."}</p>}
       </section>
     </>}
   </main>;
 }
+
