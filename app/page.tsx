@@ -13,6 +13,7 @@ export default function Training() {
   const [active, setActive] = useState(0);
   const [playing, setPlaying] = useState<string | null>(null);
   const [progress, setProgress] = useState<Record<string, number>>({});
+  const [saveState, setSaveState] = useState("Progress saves while you watch");
   const [notice, setNotice] = useState("");
   const [ready, setReady] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -38,6 +39,12 @@ export default function Training() {
       }
     } catch {}
     setReady(true);
+  }, []);
+
+  useEffect(() => {
+    const pauseHidden = () => { if (document.hidden) for (const video of videos.current.values()) video.pause(); };
+    document.addEventListener("visibilitychange", pauseHidden);
+    return () => document.removeEventListener("visibilitychange", pauseHidden);
   }, []);
 
   async function send(body: object) {
@@ -87,6 +94,7 @@ export default function Training() {
     for (let i = 0; i < ranges.length; i += 30) {
       writes.push(send({id: viewer.id, lesson: lesson.id, ranges: ranges.slice(i, i + 30)}));
     }
+    setSaveState("Saving progress…");
     void Promise.all(writes).then(results => {
       const percent = Math.max(...results.map(result => Number(result.percent) || 0));
       setProgress(previous => {
@@ -94,13 +102,26 @@ export default function Training() {
         try { localStorage.setItem("wheelhouse-progress-" + viewer.id, JSON.stringify(next)); } catch {}
         return next;
       });
+      setSaveState("Progress saved");
       setNotice("");
     }).catch(() => {
       if (lastSent.current.get(lesson.id) === signature) lastSent.current.delete(lesson.id);
+      setSaveState("Progress not saved — connection needed");
       setNotice("Progress couldn’t save. Check your connection and resume playback to retry.");
     });
   }
 
+  const finished = lessons.filter(l => progress[l.id] === 100).length;
+  const totalSeconds = lessons.reduce((n,l) => n + l.seconds, 0);
+  const watchedSeconds = lessons.reduce((n,l) => n + l.seconds * (progress[l.id] || 0) / 100, 0);
+  function continueLesson(index: number) {
+    videos.current.get(lessons[active].id)?.pause();
+    setActive(index);
+    const lesson = lessons[index], video = videos.current.get(lesson.id);
+    if (!video) return;
+    video.currentTime = progress[lesson.id] === 100 ? 0 : watchedFrontiers.current.get(lesson.id) || 0;
+    void video.play().catch(() => setNotice("Tap Play lesson to continue."));
+  }
   return <main>
     <header className="brand"><span className="mark">WH</span><span>Wheelhouse Cards <small>Staff training</small></span><a className="management-link" href="/dashboard">Management</a></header>
     <section className="intro"><p className="eyebrow">LIVEPRO TRAINING</p><h1>Get ready to go live.</h1><p>Watch the LivePro Studio, Fanatics Live and Whatnot lessons.</p></section>
@@ -110,6 +131,13 @@ export default function Training() {
       <p className="muted">Wheelhouse can see your name and watch progress.</p>
       <button className="primary" disabled={!ready || saving}>{saving ? "Starting…" : "Start training"}</button>
     </form>}
+    {viewer && <section className="panel course-overview" aria-label="Your training progress">
+      <h2>{finished === lessons.length ? "Training watched — ready to review" : "Your training"}</h2>
+      <p><strong>{finished} of {lessons.length} lessons watched</strong> · About {Math.floor(watchedSeconds / 60)} of {Math.ceil(totalSeconds / 60)} minutes</p>
+      <progress aria-label="Overall training watch progress" max={totalSeconds} value={watchedSeconds} />
+      <p className="muted">Keep using this browser to return to your saved record. A different browser or cleared browser data creates a separate viewer.</p>
+      <button className="primary" disabled={restoring} onClick={() => continueLesson(Math.max(0, lessons.findIndex(l => progress[l.id] !== 100)))}>{restoring ? "Restoring progress…" : finished === lessons.length ? "Review training" : "Continue watching"}</button>
+    </section>}
     {viewer && <section className="panel player">
       <div className="viewer"><span>Watching as <strong>{viewer.name}</strong></span><button className="plain" disabled={restoring} onClick={() => {
         for (const video of videos.current.values()) video.pause();
@@ -124,14 +152,16 @@ export default function Training() {
       }}>Switch viewer</button></div>
       {lessons.map((lesson, index) => <div key={lesson.id} hidden={active !== index}>
         <h2>{lesson.platform} <span className="muted">/ {lesson.title}</span></h2>
+        <div className="lesson-progress"><label htmlFor={"progress-" + lesson.id}>{progress[lesson.id] === 100 ? "Watched · review anytime" : (progress[lesson.id] || 0) + "% watched"}</label><progress id={"progress-" + lesson.id} max={100} value={progress[lesson.id] || 0} /><small role="status">{restoring ? "Restoring saved watch progress…" : saveState}</small></div>
         <div className="playback-controls"><button className="primary play" disabled={restoring} onClick={() => {
           const video = videos.current.get(lesson.id);
           if (!video) return;
           if (video.paused) void video.play().catch(() => setNotice("Couldn’t start this lesson. Try Play again."));
           else video.pause();
         }}>{playing === lesson.id ? "Pause lesson" : "Play lesson"}</button>
+        {(progress[lesson.id] || 0) > 0 && <button className="player-button" disabled={restoring} onClick={() => continueLesson(index)}>{progress[lesson.id] === 100 ? "Replay from start" : "Continue from saved progress"}</button>}
         <button className="plain" onClick={() => setMuted(value => !value)}>{muted ? "Unmute" : "Mute"}</button></div>
-        <p className="muted">Rewind or replay anything you’ve watched. Forward seeking unlocks as you watch. Replaying does not add completion credit.</p>
+        <p className="muted">Rewind or replay anything you’ve watched. Forward seeking unlocks as you watch. Replaying does not add completion credit. Playback pauses when you leave this tab.</p>
         <button className="plain" disabled={restoring} onClick={() => { const v = videos.current.get(lesson.id); if (v) v.currentTime = Math.max(0, v.currentTime - 10); }}>Back 10 seconds</button>
         <video key={viewer.id + lesson.id} controls={!restoring} controlsList="nodownload noplaybackrate" ref={node => { if (node) videos.current.set(lesson.id, node); else videos.current.delete(lesson.id); }}
           src={"https://learn.live.pro/" + lesson.path} playsInline disablePictureInPicture disableRemotePlayback muted={muted} preload="none"
@@ -153,7 +183,9 @@ export default function Training() {
           onRateChange={e => { if(e.currentTarget.playbackRate !== 1) e.currentTarget.playbackRate = 1; }}
           onPause={e => {setPlaying(current => current === lesson.id ? null : current); record(e, lesson, true);}}
           onEnded={e => {setPlaying(null); record(e, lesson, true);}}
+          onLoadedMetadata={e => { const v = e.currentTarget; if (Number.isFinite(v.duration) && Math.abs(v.duration - lesson.seconds) > 5) setNotice("This lesson’s duration differs from the training record. Tell management if completion does not save correctly."); }}
           onError={() => setNotice("The LivePro player couldn’t load this lesson. Try reloading the page.")} />
+        {index < lessons.length - 1 && progress[lesson.id] === 100 && <button className="primary next-lesson" onClick={() => continueLesson(index + 1)}>Next lesson: {lessons[index + 1].platform} →</button>}
       </div>)}
     </section>}
     {notice && <p role="status" className="notice">{notice}</p>}
@@ -169,4 +201,5 @@ export default function Training() {
     </section>
   </main>;
 }
+
 
