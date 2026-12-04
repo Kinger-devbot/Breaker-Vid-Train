@@ -1,4 +1,4 @@
-import { listProgress, registerViewer, removeViewer, savePlayback, storageConfigured } from "@/lib/training-store";
+import { viewerPlayback, listProgress, registerViewer, removeViewer, savePlayback, storageConfigured } from "@/lib/training-store";
 import { lessons, coverage } from "@/lib/lessons";
 import { hasManagerSession } from "@/lib/manager-session";
 
@@ -13,6 +13,13 @@ export async function POST(req: Request) {
   let body;
   try { body = JSON.parse(payload); } catch { return json({error: "Invalid request."}, 400); }
   if (!body || typeof body.id !== "string" || !uuid.test(body.id)) return json({error: "Invalid viewer."}, 400);
+  if (body.resume === true) {
+    try {
+      const plays = await viewerPlayback(body.id);
+      if (!plays) return json({error: "This viewer was removed. Switch viewer to start again."}, 410);
+      return json({plays, progress: Object.fromEntries(lessons.map(l => [l.id, coverage(plays[l.id] ?? [], l.seconds)]))});
+    } catch { return json({error: "Progress storage is unavailable."}, 503); }
+  }
   if (body.name !== undefined) {
     const name = typeof body.name === "string" ? body.name.trim().replace(/\s+/g, " ") : "";
     if (!name || name.length > 80) return json({error: "Enter your name."}, 400);
@@ -51,3 +58,4 @@ export async function DELETE(req: Request) {
     return json({deleted: true});
   } catch { return json({error: "Progress storage is unavailable."}, 503); }
 }
+

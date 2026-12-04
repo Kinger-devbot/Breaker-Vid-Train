@@ -73,3 +73,9 @@ export async function listProgress() {
 export async function removeViewer(id: string) {
   await redis("HDEL", viewers, id);
 }
+
+
+export async function viewerPlayback(id: string) {
+ const raw = await redis<string | null>("HGET", viewers, id);
+ return raw ? (JSON.parse(raw) as Viewer).plays : null;
+}
