@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent, type SyntheticEvent } from "react";
+import { watchedThrough, seekPosition } from "@/lib/playback";
 import { lessons } from "@/lib/lessons";
 
 type Viewer = {id: string; name: string};
@@ -19,6 +20,8 @@ export default function Training() {
   const lastTime = useRef(new Map<string, number>());
   const videos = useRef(new Map<string, HTMLVideoElement>());
   const playbackPositions = useRef(new Map<string, number>());
+  const watchedFrontiers = useRef(new Map<string, number>());
+  const [restoring, setRestoring] = useState(false);
   const [muted, setMuted] = useState(false);
 
   useEffect(() => {
@@ -26,7 +29,12 @@ export default function Training() {
       const saved = JSON.parse(localStorage.getItem("wheelhouse-viewer") || "null");
       if (saved?.id && saved?.name) {
         setViewer(saved);
-        setProgress(JSON.parse(localStorage.getItem("wheelhouse-progress-" + saved.id) || "{}"));
+        setRestoring(true);
+        void send({id: saved.id, resume: true}).then(result => {
+          for (const [id, ranges] of Object.entries(result.plays || {})) watchedFrontiers.current.set(id, watchedThrough(ranges));
+          setProgress(result.progress || {});
+        }).catch(() => setNotice("Couldn’t restore saved progress. Reload to retry; previous viewing remains saved."))
+          .finally(() => setRestoring(false));
       }
     } catch {}
     setReady(true);
@@ -38,7 +46,7 @@ export default function Training() {
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body), keepalive: true,
     });
-    const result = await response.json().catch(() => null) as {error?: string; percent?: number} | null;
+    const result = await response.json().catch(() => null) as {error?: string; percent?: number; plays?: Record<string, [number, number][]>; progress?: Record<string, number>} | null;
     if (!response.ok || !result) throw new Error(result?.error || "Couldn’t save. Try again.");
     return result;
   }
@@ -103,7 +111,7 @@ export default function Training() {
       <button className="primary" disabled={!ready || saving}>{saving ? "Starting…" : "Start training"}</button>
     </form>}
     {viewer && <section className="panel player">
-      <div className="viewer"><span>Watching as <strong>{viewer.name}</strong></span><button className="plain" onClick={() => {
+      <div className="viewer"><span>Watching as <strong>{viewer.name}</strong></span><button className="plain" disabled={restoring} onClick={() => {
         for (const video of videos.current.values()) video.pause();
         localStorage.removeItem("wheelhouse-viewer");
         setViewer(null);
@@ -112,29 +120,37 @@ export default function Training() {
         lastSent.current.clear();
         lastTime.current.clear();
         playbackPositions.current.clear();
+        watchedFrontiers.current.clear();
       }}>Switch viewer</button></div>
       {lessons.map((lesson, index) => <div key={lesson.id} hidden={active !== index}>
         <h2>{lesson.platform} <span className="muted">/ {lesson.title}</span></h2>
-        <div className="playback-controls"><button className="primary play" onClick={() => {
+        <div className="playback-controls"><button className="primary play" disabled={restoring} onClick={() => {
           const video = videos.current.get(lesson.id);
           if (!video) return;
           if (video.paused) void video.play().catch(() => setNotice("Couldn’t start this lesson. Try Play again."));
           else video.pause();
         }}>{playing === lesson.id ? "Pause lesson" : "Play lesson"}</button>
         <button className="plain" onClick={() => setMuted(value => !value)}>{muted ? "Unmute" : "Mute"}</button></div>
-        <video ref={node => { if (node) videos.current.set(lesson.id, node); else videos.current.delete(lesson.id); }}
+        <p className="muted">Rewind or replay anything you’ve watched. Forward seeking unlocks as you watch. Replaying does not add completion credit.</p>
+        <button className="plain" disabled={restoring} onClick={() => { const v = videos.current.get(lesson.id); if (v) v.currentTime = Math.max(0, v.currentTime - 10); }}>Back 10 seconds</button>
+        <video key={viewer.id + lesson.id} controls={!restoring} controlsList="nodownload noplaybackrate" ref={node => { if (node) videos.current.set(lesson.id, node); else videos.current.delete(lesson.id); }}
           src={"https://learn.live.pro/" + lesson.path} playsInline disablePictureInPicture disableRemotePlayback muted={muted} preload="none"
           onPlay={() => setPlaying(lesson.id)} onTimeUpdate={event => {
             const video = event.currentTarget;
             if (video.seeking) return;
+            const ranges: [number, number][] = [];
+            for (let i = 0; i < video.played.length; i++) ranges.push([video.played.start(i), video.played.end(i)]);
+            const prior = watchedFrontiers.current.get(lesson.id) || 0;
+            watchedFrontiers.current.set(lesson.id, watchedThrough([[0, prior], ...ranges]));
             playbackPositions.current.set(lesson.id, video.currentTime);
             record(event, lesson);
           }}
           onSeeking={event => {
             const video = event.currentTarget;
-            const position = playbackPositions.current.get(lesson.id) ?? 0;
-            if (Math.abs(video.currentTime - position) > 0.01) video.currentTime = position;
+            const allowed = seekPosition(video.currentTime, watchedFrontiers.current.get(lesson.id) || 0);
+            if (video.currentTime > allowed + 0.01) video.currentTime = allowed;
           }}
+          onRateChange={e => { if(e.currentTarget.playbackRate !== 1) e.currentTarget.playbackRate = 1; }}
           onPause={e => {setPlaying(current => current === lesson.id ? null : current); record(e, lesson, true);}}
           onEnded={e => {setPlaying(null); record(e, lesson, true);}}
           onError={() => setNotice("The LivePro player couldn’t load this lesson. Try reloading the page.")} />
@@ -153,3 +169,4 @@ export default function Training() {
     </section>
   </main>;
 }
+
